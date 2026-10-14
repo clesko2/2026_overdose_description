@@ -15,11 +15,13 @@ ods listing;
 libname data    "S:\JHU_HIVcohorts\JHHCC\2025Q4"; 
 
 ****************** dir19 includes some old data files that do not change (old buprenorphine data and old PRO file) and this directory should not change ******************;
+* @KL@ this variable is never used;
 %let dir19 = R:\hivcohort_nojhhno\Lesko-HIVCohortFiles\; 
 libname data19 "R:\hivcohort_nojhhno\Lesko-HIVCohortFiles"; 
 
 *this is the administrative censoring date for the data - usually end of quarter about 4-5 months prior to data download; 
 %let admindod='31dec2025'd; 
+* @KL@ this variable is never used;
 %let adminq=Y2025Q4; 
 *this is the datestamp for all the final files and should be the date data were downloaded, but if major updates are done on the same data download this could change;
 %let versiondt=06sep2026;
@@ -33,7 +35,7 @@ libname data19 "R:\hivcohort_nojhhno\Lesko-HIVCohortFiles";
 proc format; 
 	value missing .="missing" other="non-missing"; 
 	value $missing ""="missing" other="non-missing"; 
-	run;
+run;
 	
 
 * ------------------------------------------------------------------------------------------ ;
@@ -43,10 +45,12 @@ proc format;
 * ------------------------------------------------------------------------------------------ ;
 proc sql; 
 	create table sample_fatal as
-	select id, max('01jan2012'd,starty) as startdate format=mmddyy10., min('31dec2023'd,dod) as stopdt format=mmddyy10.
+	select id, 
+           max('01jan2012'd,starty) as startdate format=mmddyy10., 
+           min('31dec2023'd,dod) as stopdt format=mmddyy10.
 	from data.flat_&versiondt.
 	where dod>'01jan2012'd or dod=.; 
-	run;
+run;
 
 	
 * ------------------------------------------------------------------------------------------ ;
@@ -62,7 +66,13 @@ data attendedvisits;
 	by id encounterdate; 
 	lagdt=lag(encounterdate);
 	if first.id then lagdt=.; 
-	run;
+run;
+
+* @JC@ ;
+* Determine start date (when care first started, or jan 2016, whichever comes last);
+* and stopdate which is defined separately for individuals that have been ;
+*  - last seen within two years of a prior visit as date of final visit+2 years, date of death, or censoring (whichever comes first);
+*  - last seen more than two years since a prior visit as a date of prior visit+2years (prior to current visit), date of death, or censoring (whichever comes first) ;
 data sample_nonfatal (keep=id startdate stopdt where=(stopdt>startdate)); *keep only people with some follow-up; 
 	merge attendedvisits (in=a) data.flat_&versiondt. (in=b keep=id starty dod); 
 	by id; 
@@ -72,8 +82,11 @@ data sample_nonfatal (keep=id startdate stopdt where=(stopdt>startdate)); *keep 
 	else timetmp=encounterdate-lagdt; *otherwise check for time between visits; 
 	if first.id then do; 
 		if '01jan2014'd<encounterdate<='01jan2016'd then startdate=max('01jan2016'd,starty); *in care prior to study start; 
-		else startdate=encounterdate; *otherwise start follow-up when they come back; 
+		else startdate=encounterdate; *otherwise start follow-up when they first visit during the study period; 
+        * @JC@ modification to comment above;
 	end;
+    * @JC@ ;
+    * if this visit occurred more than two years after last visit, define stop date;
 	if timetmp>730 then do; 
 		stopdt=min(lagdt+730,dod,&admindod.); 
 		output;
@@ -83,12 +96,13 @@ data sample_nonfatal (keep=id startdate stopdt where=(stopdt>startdate)); *keep 
 		output;
 	end;
 	format startdate stopdt mmddyy10.; 
-	run;
+run;
+
 data sample_nonfatal;
 	set sample_nonfatal;
 	by id stopdt;
 	if first.id; 
-	run;
+run;
 
 
 * ------------------------------------------------------------------------------------------ ;
@@ -97,7 +111,9 @@ data sample_nonfatal;
 * popn_PRO is everyone in the cohort having at least one attended visit while the question was asked...mid-may 2019, so say june 2019-mar 2025;
 proc sql;
 	create table popn_PRO as
-	select id, min(encounterdate) as startdate format=mmddyy10., max(encounterdate) as stopdt format=mmddyy10.
+	select id, 
+           min(encounterdate) as startdate format=mmddyy10., 
+           max(encounterdate) as stopdt format=mmddyy10.
 	from (select * from data.visits_&versiondt. 
 	 	  where apptstatus="Arrived" 
 		  	/*include people who were in clinic in the year prior to the study period who might die or be hospitalizedat the start of the study period */
@@ -105,7 +121,8 @@ proc sql;
 			and (encounterlocation="In HIV clinic" 
 				 or encountertype in ("HIV primary care","Initial")))
 	group by id;
-	quit;
+quit;
+
 data popn_PRO;
 	merge popn_PRO (in=a) data.flat_&versiondt. (in=b keep=id starty dod); 
 	by id; 
@@ -113,12 +130,31 @@ data popn_PRO;
 	if startdate<starty then put "check: " id= startdate= starty=; 
 	startdate=max(starty,'01jun2019'd,startdate); 
 	if .<dod<'01jun2019'd then delete; 
-	run;
+run;
 
 *add in covariates data anchored to a date... 
 	these datasets are needed for a later step;
 ** has a prescription for drugs of interest;
-data meds; set data.meds_&versiondt.; 
+* @JC@ *;
+* ------------------------------------------------------------------------------------------ ;
+* 7: Create simplified categories of medications that patients where taking;
+*    medications are one-hot encoded and startdate and endddate are retained for each;
+*    patient and their medication(s);
+* ------------------------------------------------------------------------------------------ ;
+* antidepmed;
+* antipsych;
+* moodstab;
+* buprenorphine;
+* bup_nonmoud;
+* naltrexone;
+* methadone;
+* meth_nonmoud;
+* naloxone;
+* benzo;
+* opion_presc;
+
+data meds; 
+    set data.meds_&versiondt.; 
 	if lowcase(medicationname) in ("citalopram","dapoxetine","escitalopram","fluoxetine","fluvoxamine","paroxetine","sertraline", /*ssris*/
 								   "amitriptyline","amoxapine","clomipramine","desipramine","doxepin","imipramine","nortriptyline","protriptyline","trimipramine",/* tcas*/
 								   "atomoxetine","desvenlafaxine","duloxetine","levomilnacipran","milnacipran","venlafaxine", /*snris*/
@@ -145,7 +181,19 @@ data meds; set data.meds_&versiondt.;
 	   find(lowcase(medicationname),"fentanyl")>0 or find(lowcase(medicationname),"morphine")>0 or find(lowcase(medicationname),"codeine")>0 or 
 	   find(lowcase(medicationname),"tramadol")>0 or bup_nonmoud=1 or meth_nonmoud=1 then opioid_presc=1; 
 	keep id startdate stopdate antidepmed antipsych moodstab buprenorphine methadone benzo opioid_presc meth_nonmoud bup_nonmoud naltrexone naloxone; 
-	run;
+run;
+
+* @JC@ ;
+* ------------------------------------------------------------------------------------------ ;
+* 8: Create simplified categories of diagnoses
+*    diagnoses are one-hot encoded
+* ------------------------------------------------------------------------------------------ ;
+* auddx;
+* ouddx;
+* cuddx;
+* bipolardx;
+* schizdx;
+* deprdx;
 data dx; 
 	set data.diagnoses_&versiondt.;
 	if substr(dx,1,5) in ("305.0","F10.1","F10.2","V11.3") or substr(dx,1,3)="303" then auddx=1;;
@@ -157,11 +205,22 @@ data dx;
 		or dx in ("F32.0","F32.1","F32.2","F32.3","F32.9","F33.0","F33.1","F33.2","F33.3","F33.8","F33.9") 
 		or dx="Depression" /*major depressive disorder*/
 		or dx="311" ) /*depressive disorder NOS*/ then deprdx=1; 
-	run;
+run;
 
+* @JC@ ;
+* ------------------------------------------------------------------------------------------ ;
+* Define macro to calculate relevant time window covariates near some date of interests ;
+*   covariates include viral load, CD4, insurance type, mental health and substance use disorders, and others  ;
+*   Assumes presence of lib "data" containing visits, lab measurements, etc
+*   - arguments ;
+*     - data: the dataset that defines the date type of interest for each patient;
+*     - date: the column containing the date type of interest ;
+* ------------------------------------------------------------------------------------------ ;
 %macro covs(data,date); 
 proc sql; 
-	** viral load;
+    ** viral load;
+    * @JC@ measured two years and up to 30 days after each appt ;
+    * returns a row for each viral load measured in this time span ;
 	create table vl as 
 	select a.id, a.&date., b.vl, b.date, abs(a.&date.-b.date) as diff
 	from &data. a
@@ -169,6 +228,9 @@ proc sql;
 		on a.id=b.id and a.&date.-730<=b.date<=a.&date.+30
 	order by a.id, a.&date., diff;
 	** CD4; 
+    * @JC@ measured anytime prior to 30 days after an appt ;
+    * returns a row for each cd4 measured in this time span ;
+    * @KL@ is this the right logic? should it not be limited to 2 years before appt and up to 30 days after? ;
 	create table cd4 as 
 	select a.id, a.&date., b.cd4, b.date, abs(a.&date.-b.date) as diff
 	from &data. a
@@ -176,27 +238,42 @@ proc sql;
 		on a.id=b.id and .<b.date<=a.&date.+30
 	order by a.id, a.&date., diff;
 	*insurance; 
+    * @JC@ find insurance used for any visit one year prior to visit in &data. and up to 2 months after ;
+    * this can include insurance used for visits that are not HIV clinic location or HIV primary care/inital ;
 	create table ins as
 	select a.id, a.&date., encounterinstype1 as ins
 	from &data. a
 	left join data.visits_&versiondt. b
 		on a.id=b.id and a.&date.-365<=b.encounterdate<=a.&date.+60
 	order by a.id, a.&date.; 
-	quit;
+quit;
+
+* @KL@ confused by this one. Why keep diff in the first place to drop it here?;
+* if ordered by ID and then &date., isn't this always just matching first.id and not first.&date.? ;
+* might be missing something ;
 data vl (drop=date diff); set vl; by id &date.; if first.id or first.&date.; run;
 data cd4 (drop=date diff); set cd4; by id &date.; if first.id or first.&date.; run;
 
-
 *insurance; 
-data ins; set ins; by id &date.; 
+* @JC@ ;
+* per patient/visit indicate whether patient had;
+* medicaid, medicare, private, otherpublic, uninsured, or publicins;
+* during the time period
+* publicins captures medicaid, medicare, and otherpublic
+* and patients can have more than one option filled in
+data ins; 
+    set ins; 
+    by id &date.; 
 	retain medicaid medicare private otherpublic uninsured; 
 	if first.id or first.&date. then do; medicaid=.; medicare=.; private=.; otherpublic=.; uninsured=.; end;
 	if ins="Medicaid" then medicaid=1;
 	if ins="Medicare" then medicare=1;
+    * @KL@ confirming that this isn't supposed to be a substr?;
 	if ins="Other Public insurance (s" then otherpublic=1; 
 	if ins="Private" then private=1; 
 	if ins="Public - unspecified" then otherpublic=1; 
 	if ins="Ryan White" then otherpublic=1; 
+    * @KL@ are there supposed to be other options here? or are these supposed to be two different options?;
 	if ins in ("Uninsured/self-pay") then uninsured=1; 
 	if last.id or last.&date. then do; 
 		publicins=max(medicaid,medicare,otherpublic); 
@@ -205,22 +282,29 @@ data ins; set ins; by id &date.;
 		end;
 		output; 
 	end;
-	run;
+run;
+
 *mental health and substance use disorders; 
 proc sql;
+    * @JC@ ;
+    * check whether or not mental health or substance use disorders have ever been recorded before each visit;
 	create table dxall as 
 	select a.id, a.&date., max(auddx) as auddx, max(ouddx) as ouddx, max(cuddx) as cuddx, max(bipolardx) as bipolardx, max(schizdx) as schizdx, max(deprdx) as everdepr
 	from &data. a
 	left join (select * from dx) b
 		on a.id=b.id and .<diagnosisdate<a.&date.
 	group by a.id, a.&date.; 
+
+    * @JC@ ;
+    * check whether or not depression has been diagnosed within the 365 days prior to a visit;
 	create table dxrecent as 
 	select a.id, a.&date., max(deprdx) as recentdepr
 	from &data. a
 	left join (select * from dx) b 
 		on a.id=b.id and (a.&date.-365)<=diagnosisdate<a.&date.
 	group by a.id, a.&date.; 
-	quit; 
+quit; 
+
 proc sql; 
 	*pull meds on board at the time of the date; 
 	create table meds2 as 
@@ -231,6 +315,7 @@ proc sql;
 	left join (select * from meds) b
 		on a.id=b.id and (b.startdate<a.&date.<=b.stopdate) 
 	group by a.id, a.&date.; 
+
 	*pull history of meds; 
 	create table meds3 as 
 	select a.id, a.&date., max(antipsych) as everantipsych, max(buprenorphine) as everbuprenorphine, max(methadone) as evermethadone, max(opioid_presc) as everopioid
@@ -238,8 +323,11 @@ proc sql;
 	left join (select * from meds) b
 		on a.id=b.id and (.<b.startdate<a.&date.) /*they started the drug any time before or during the pro lookback period*/
 	group by a.id, a.&date.; 
-	quit;
+quit;
+
 **substance reviews; 
+* @JC@ ;
+* Check for any substance use as part of a review that overlaps with a visit date;
 proc sql; 
 	create table rev as 
 	select a.id, a.&date., max(alcrev) as alcrev, max(hazalcrev) as hazalcrev, max(cocrev) as cocrev, max(herrev) as herrev, max(cursmkrev) as cursmkrev
@@ -247,8 +335,11 @@ proc sql;
 	left join data.substance_reviews_&versiondt. b
 		on a.id=b.id and revstartdt<&date.<=revenddt
 	group by a.id, a.&date.; 
-	quit; 
+quit; 
+
 *other self-reported stuff; 
+* @JC@ ;
+* Check for any patient reported substance use that was self reported 1.5 years prior to visit or up to 1 month after visit;
 proc sql;
 	create table pro as 
 	select a.id, a.&date., max(b.alcint) as alcint_18mos, max(b.hazalcint) as hazalcint_18mos, max(b.cocint) as cocint_18mos, 
@@ -257,7 +348,13 @@ proc sql;
 	left join data.interviews1_&versiondt. b
 		on a.id=b.id and &date.-548<=prodt<=&date.+30
 	group by a.id, a.&date.; 
-	quit;
+quit;
+
+* @JC@ ;
+* For each visit record a summary of the following during the year prior to the visit and 30 days after ;
+* % of federal poverty level (median if multiple values listed);
+* @KL@ just making guesses on what these fields are, not in data dictionary;
+* permanent housing and whether or not incarcerated in the last year;
 proc sql;
 	create table sdoh as 
 	select a.id, a.&date., median(fpl) as fpl, max(permhouse) as permhouse, max(lastyearincarc) as lastyearincarc
@@ -265,8 +362,12 @@ proc sql;
 	left join data.sdoh_sw_&versiondt. b
 	 	on a.id=b.id and &date.-365<=contact_date<=&date.+30
 	group by a.id, a.&date.;
-	quit;
+quit;
+
 ****** ADI;
+* @JC@ ;
+* For each patient determine the area deprivation index of where they live;
+* Then reduce this to whatever the area deprivation index is at the time of their last visit ;
 proc sql;
 	create table adi as
 	select a.id, a.&date., movedate, adi_us, adi_state
@@ -274,15 +375,21 @@ proc sql;
 	left join data.adi_&versiondt. b
 		on a.id=b.id and (&date.<movedate or movedate=.)
 	order by a.id, a.&date., movedate; 
-	quit;
-data adi; set adi; by id &date. movedate; if last.&date. then output; run;
+quit;
+
+data adi; 
+    set adi; 
+    by id &date. movedate; 
+    if last.&date. then output; 
+run;
 
 ****** merge covariates in with the study population; 
 data &data.;
 	merge &data. (in=a) data.flat_&versiondt. (in=b drop=dt1stpos);
 	by id; 
 	if a and b; 
-	run;
+run;
+
 data &data.; 
 	merge &data. (in=a) vl cd4 dxall dxrecent rev meds2 meds3 pro sdoh ins adi; *medhx ;
 	by id &date.; 
@@ -332,21 +439,34 @@ data &data.;
 	if permhouse=0 then unstabhouse=1;
 	else unstabhouse=0; 
 	if lastyearincarc=. then lastyearincarc=0; 
-	run;
+run;
+
+* @JC@ ;
+* delete temporary datasets created;
 proc datasets nolist; 
 	delete vl cd4 dxall dxrecent rev meds2 meds3 pro sdoh ins adi; 
-	quit;
+quit;
 %mend covs;
+
+* @JC@ ;
+* add in covariates for patient reported outcomes ;
 %covs(popn_PRO,startdate);
 
 * ------------------------------------------------------------------------------------------ ;
 * pull in outcomes; 
 * ------------------------------------------------------------------------------------------ ;
 ****** self-reported OD is the other study sample; 
+* @JC@ *;
+* ------------------------------------------------------------------------------------------ ;
+* Summarize questions about substance use and recent (last 6 months) overdoses
+* includes lifetime and recent use of substances including cocaine, meth, oioid, sedatives, cannabis, stimulants, inhalents, and hallucinogens;
+* ------------------------------------------------------------------------------------------ ;
 data odquestion (rename=(prodt=indexprodt));
 	set data.interviews1_&versiondt. (where=('01jun2019'd<=prodt<='31dec2025'd)); 
 	by id prodt;
 	if first.id or first.prodt; 
+    * @JC@ ;
+    * lifetime use;
 	if assist_2019_1=1 or assist_2019_2=1 or assist_2019_3=1 or assist_2019_4=1 or assist_2019_5=1 or 
 	   assist_2019_6=1 or assist_2019_7=1 or assist_2019_8=1 or assist_2019_9=1 or assist_2019_10=1 or assist_2019_79>1 then lifetimeuse=1;
 	else if assist_2019_1>. or assist_2019_2>. or assist_2019_3>. or assist_2019_4>. or assist_2019_5>. or 
@@ -388,17 +508,22 @@ data odquestion (rename=(prodt=indexprodt));
 		assist_2019_45>1 or assist_2019_52>1 or assist_2019_59>1 or assist_2019_65>1 or assist_2019_71>1 then recentuse=1;
 	else if assist_2019_11=1 or assist_2019_18=1 or assist_2019_25=1 or assist_2019_32=1 or assist_2019_39=1 or 
 		assist_2019_45=1 or assist_2019_52=1 or assist_2019_59=1 or assist_2019_65=1 or assist_2019_71=1 then recentuse=0; 
+    * @JC@ ;
+    * overdose and number;
 	if assist_2019_77=1 then od=0;
 	else if assist_2019_77>1 then od=1; 
 	odnum=assist_2019_77-1; 
 	if assist_2019_77=. then odnum=0; 
 	run;
+
+* @JC@ ;
+* limit self-reported questions to those considered eligible from above;
 data odquestion check;
 	merge popn_PRO (in=a keep=id) odquestion (in=b);
 	by id;
 	if b and not a then output check; 
 	if a and b then output odquestion; 
-	run;
+run;
 
 *check on people who completed PROs but are not in the reference population; 
 * spoiler: they really aren't in there. they must have completed a PRO at a visit that is not making it through our filters re providers in the clinic; 
@@ -417,7 +542,7 @@ data odquestion check;
 /*		and id in (select distinct id from check); */
 /*	quit;*/
 
-*add in covariates;
+*add in covariates for to dataset with information about substance use and overdoses;
 %covs(odquestion,indexprodt);
 
 proc sort data=odquestion out=check nodupkey; by id indexprodt; run;
@@ -427,7 +552,25 @@ proc sort data=odquestion out=check nodupkey; by id indexprodt; run;
 * pull non-fatal medical involved overdoses ; 
 * ------------------------------------------------------------------------------------------ ;
 *pull all hospitalizations with od discharge code; 
-data hospdx (where=(admitdate>=starty)); merge data.hospwide_&versiondt. (in=a) data.flat_&versiondt. (in=b keep=id starty); by id; if a and b; run;
+data hospdx (where=(admitdate>=starty)); 
+    merge data.hospwide_&versiondt. (in=a) data.flat_&versiondt. (in=b keep=id starty); 
+    by id; 
+    if a and b; 
+run;
+
+* @JC@ ;
+* aggregate ICD-9/10 discharge codes to;
+* od;
+* opiod;
+* cannabis;
+* sedative;
+* cocaine;
+* stimulant;
+* hallucinogen;
+* inhalant;
+* pyshoactive;
+* antidep;
+* other;
 data hospdx (where=(od=1));
 	set hospdx (where=('01jan2016'd<=admitdate<='31dec2025'd)); 
 	array _dx dischargedx1-dischargedx101; 
@@ -510,11 +653,19 @@ data hospdx (where=(od=1));
 		if  substr(_dx,1,7) in ("T50.901","T50.902","T50.903","T50.904","T50.911","T50.912","T50.913","T50.914", /*T50.9 - other and unspecified drugs*/
 								"T50.991","T50.992","T50.993","T50.994") then other=1;
 		end;
-		run;
+run;
+
 title 'hospitalizations per person';
 proc freq data=hospdx noprint; tables id / out=tmp; run;
 proc freq data=tmp; tables count; run;
 
+
+* @JC@ ;
+* ------------------------------------------------------------------------------------------ ;
+* pull toxicology data per patient and collection date
+* ------------------------------------------------------------------------------------------ ;
+* Condense toxicology into:;
+* opioid benzo barbiturate amphetamine cocaine buprenorphine antidepressant cannabis nicotine methadone alcohol naloxone pcp;
 proc sort data=data.tox; by id collectiondate; run;
 data tox; 
 	set data.tox;
@@ -528,11 +679,13 @@ data tox;
 		if (result="Negative" or substr(result,1,1)="<") and opioid=. then opioid=0;
 		else if result>"" then opioid=1;
 	end;
+    * @KL@ should this be spelled BENZODIAZEPINE?;
 	else if testname in ("ALPRAZOLAM","BENZODIAZAPINE","CHLORDIAZEPOXIDE","CLONAZEPAM","DIAZEPAM","FLURAZEPAM","LORAZEPAM","MIDAZOLAM",
 					"NORDIAZEPAM","OXAZEPAM","TEMAZEPAM","TRIAZOLAM") then do;
 		if (result="Negative" or substr(result,1,1)="<") and benzo=. then benzo=0;
 		else if result>"" then benzo=1;
 	end;
+    * @KL@ should this be PENTO/SECO-BARBITAL ?;
 	else if testname in ("AMOBARBITAL","BARBITURATE","BUTABARBITAL","PENTOBARBITOL","PHENOBARBITAL","SECOBARBITOL") then do;
 		if (result="Negative" or substr(result,1,1)="<") and barbiturate=. then barbiturate=0;
 		else if result>"" then barbiturate=1;
@@ -577,14 +730,16 @@ data tox;
 		if (result="Negative" or substr(result,1,1)="<") and pcp=. then pcp=0;
 		else if result>"" then pcp=1;
 	end;
+    * @KL@ do you mean to not create a flag from this tests?;
 	else if testname in ("ACETAMINOPHEN","SALICYLATE","METHANOL","ETHYLENE GLYCOL","PHENTERMINE","METHYLPHENIDATE") then;
 	else put "test name not in list: " testname=; 
 	if last.id or last.collectiondate then output; 
 	drop testname result units reference; 
-	run;
-/*proc freq data=tox; tables collectiondate; format collectiondate year4.; run;*/
+run;
 
-/*proc freq data=tox; tables opioid benzo barbiturate amphetamine cocaine buprenorphine antidepressant cannabis nicotine methadone alcohol naloxone pcp / missprint; run;*/
+* @JC@ ;
+* For all hospitalizations with an overdose discharge, find toxicology reports that occurred within 7 days prior to;
+* hospital admission and up to 7 days after hospital discharge;
 proc sql; 
 	create table hosp_tox as
 	select a.id, a.admitdate, max(b.opioid) as opioidtox, max(b.cocaine) as cocainetox, max(b.benzo) as benzotox, max(b.barbiturate) as barbituratetox, max(b.amphetamine) as amphetaminetox
@@ -592,29 +747,41 @@ proc sql;
 	left join tox b
 	on a.id=b.id and a.admitdate-7<=b.collectiondate<=dischargedate+7
 	group by a.id, a.admitdate; 
-	quit;
+quit;
+
+* @JC@ ;
+* If opioid or cocaine part of diagnosis or toxicology, flag separately for those substances;
 data hosp_tox; 
 	merge hospdx (rename=(opioid=opioiddx cocaine=cocainedx psychoactive=psychoactivedx sedative=sedativedx) drop=stimulant cannabis hallucinogen inhalant)
 		  hosp_tox; 
 	by id admitdate; 
 	if opioiddx=1 or opioidtox=1 then opioid=1;
 	if cocainedx=1 or cocainetox=1 then cocaine=1; 
-	run;
+run;
 
-/*title 'check on these IDs - substance in hospitalization'; */
-/*proc print data=hospdx noobs;*/
-/*	var id dischargedate cocaine sedative psychoactive other; */
-/*	where opioid=.; */
-/*	run;*/
 title 'hospitalizations'; 
 proc freq data=hosp_tox; tables dischargedate; format dischargedate year4.; run;
 proc freq data=hosp_tox; 
 	tables opioid*opioidtox*opioiddx*cocaine*cocainetox*cocainedx opioid cocaine opioid*cocaine/ list missing; 
 	where '01jan2016'd<=dischargedate<='31dec2025'd; 
-	run;
+run;
 
 
-data outdx (where=(diagnosisdate>=starty)); merge data.diagnoses_&versiondt. (in=a) data.flat_&versiondt. (in=b keep=id starty); by id; if a and b; run;
+* @JC@ ;
+* Find all diagnoses for patients in the study population;
+* Keep all diagnostic information, as well as date of first clinic visit;
+data outdx (where=(diagnosisdate>=starty)); 
+    merge data.diagnoses_&versiondt. (in=a) 
+          data.flat_&versiondt. (in=b keep=id starty); 
+    by id; 
+    if a and b; 
+run;
+
+* @JC@ ;
+* identify diagnoses in 2016-2025 among patients where an overdose occurred.;
+* Reduce ICD codes to whether or not an overdose occurred, a diagnosis of opioid, cannabis, sedative, cocaine, stimulant, hallucinogen, inhalant, ;
+* pschyoactive, antidepressive, or other unspecified drugs;
+* These are condensed across all diagnoses in this time period to one observation per patient, and limited to patients where an overdose occurred;
 data outdx (where=(od=1));
 	set outdx (where=('01jan2016'd<=diagnosisdate<='31dec2025'd)); 
 	by id diagnosisdate; 
@@ -659,20 +826,29 @@ data outdx (where=(od=1));
 		if  substr(dx,1,7) in ("T50.901","T50.902","T50.903","T50.904","T50.911","T50.912","T50.913","T50.914", /*T50.9 - other and unspecified drugs*/
 								"T50.991","T50.992","T50.993","T50.994") then other=1;
 	if last.diagnosisdate then output;
-	run;
+run;
+
+* @JC@ ;
+* limit diagnoses to individuals who had a nonfatal overdose during follow-up of the study;
 data outdx (where=(od=1)); 
 	merge sample_nonfatal (in=a keep=id startdate stopdt) outdx (in=b); 
 	by id; 
 	if a and b and startdate<=diagnosisdate<=stopdt; 
-	run;
+run;
+
+* @JC@ ;
+* determine what kind of clinical encounter and in what department led to the diagnosis in these patients with a non-fatal overdose;
 proc sql;
 	create table outdx2 as
 	select a.*, b.encountertype, b.department
 	from outdx a
 	left join (select * from data.visits_&versiondt. where apptstatus="Arrived") b
 		on a.id=b.id and a.diagnosisdate=b.encounterdate;
-	quit;
-/*proc freq data=outdx2; tables encountertype*department / list missing; run;*/
+quit;
+
+* @JC@ ;
+* aggregate over all visits and determine whether or not diagnoses happened at four different types of encounters/departments;
+* ED, HIV Care, psychiatric or mental healh, or other subspecialty.;
 data outdx2;
 	set outdx2; 
 	by id diagnosisdate; 
@@ -684,45 +860,35 @@ data outdx2;
 	if encountertype="Subspecialty care" and department^="Psychiatry" then othersubspecialty=1; 
 	if last.id or last.diagnosisdate then output; 
 	drop encountertype department; 
-	run;
+run;
 
-**add toxicology results; 
+* @JC@ ;
+* Find toxicology reports that happened in the week prior or subsequent to the diagnoses above;
 proc sql; 
 	create table outdx_tox as
-	select a.id, a.diagnosisdate, max(b.opioid) as opioidtox, max(b.cocaine) as cocainetox, max(b.benzo) as benzotox, max(b.barbiturate) as barbituratetox, max(b.amphetamine) as amphetaminetox
+	select a.id, a.diagnosisdate, max(b.opioid) as opioidtox, max(b.cocaine) as cocainetox, max(b.benzo) as benzotox, 
+           max(b.barbiturate) as barbituratetox, max(b.amphetamine) as amphetaminetox
 	from outdx2 a
 	left join tox b
 	on a.id=b.id and a.diagnosisdate-7<=b.collectiondate<=diagnosisdate+7
 	group by a.id, a.diagnosisdate; 
-	quit;
+quit;
+
+* @JC@ ;
+* Add in the diagnoses and the aggregated encounter/department types;
+* Now we have a table of individuals who had a diagnosed nonfatal overdose during the study, ;
+* the type of encounter that led to this diagnosis, and the toxicology reports that happened close to the;
+* diagnosis;
 data outdx_tox; 
-	merge outdx2 (rename=(opioid=opioiddx cocaine=cocainedx psychoactive=psychoactivedx) drop=cannabis sedative stimulant hallucinogen inhalant antidep other) 
+	merge outdx2 (rename=(opioid=opioiddx cocaine=cocainedx psychoactive=psychoactivedx) 
+                  drop=cannabis sedative stimulant hallucinogen inhalant antidep other) 
 		  outdx_tox; 
 	by id diagnosisdate; 
 	if opioiddx=1 or opioidtox=1 then opioid=1;
 	if cocainedx=1 or cocainetox=1 then cocaine=1; 
-	run;
+run;
 
-/*title 'check on these IDs - substance in outpatient setting'; */
-/*proc print data=outdx2 noobs;*/
-/*	var id diagnosisdate cocaine sedative psychoactive antidep other ed hivcare psychmhsa; */
-/*	where opioid=. and cocaine=.; */
-/*	run;*/
-/*proc freq data=outdx_tox; */
-/*	tables opioid cannabis sedative cocaine stimulant hallucinogen inhalant psychoactive antidep other / missing; */
-/*	tables opioid*opioidtox cocaine*cocainetox psychoactive*benzotox*barbituratetox / list missing; */
-/*	tables opioidtox*cocainetox*benzotox*barbituratetox*amphetaminetox*opioid*cocaine*sedative*psychoactive / list missing nocum; */
-/*	run;*/
-/*proc freq data=outdx_tox; */
-/*	tables opioidtox*cocainetox*benzotox*barbituratetox*amphetaminetox / list missing nocum; */
-/*	where psychoactive=1; */
-/*	run;*/
 title 'outpatient diagnoses'; 
-/*proc freq data=outdx_tox; */
-/*	tables diagnosisdate / list missing nocum; */
-/*	format diagnosisdate year4.; */
-/*	run;*/
-/*proc sort data=outdx_tox nodupkey; by id diagnosisdate; run;*/
 proc freq data=outdx_tox noprint; tables id / out=tmp; run;
 proc freq data=tmp; tables count;
 proc freq data=outdx_tox; 
@@ -734,6 +900,10 @@ proc freq data=outdx_tox;
 * pull in fatal overdoses; 
 * ------------------------------------------------------------------------------------------ ;
 *deaths; 
+
+* @JC@ ;
+* For all patients ever in the HIV CC, identify DOD (or missing), ;
+* and categorize primary and secondary causes of death (including non OD related COD);
 data dth; 
 	merge data.flat_&versiondt. (in=a keep=id dod) 
 		  data.causeofdeath_&versiondt. (in=b); 
@@ -760,21 +930,27 @@ data dth;
 							   "F11","F12","F13","F14","F15","F16","F18","F19", /*substance use disorders*/
 							   "Y10","Y11","Y12","Y13","Y14","Y15", /*poisoning with undetermined intent*/
 							   "965") then odpc=1; 
-	run;
+run;
+
+* @JC@ ;
+* limit to deaths that occurred in the study period, and flag as overdose death if opioid is primary cause and contributing cause;
+* @KL@ I'm unfamiliar with the terminology. How can OD be a primary and contributing cause?;
 data dth; 
-	merge sample_fatal (in=a keep=id) dth (in=b where=('01jan2012'd<=dod<='30oct2025'd)); 
+	merge sample_fatal (in=a keep=id) 
+          dth (in=b where=('01jan2012'd<=dod<='30oct2025'd)); 
 	by id; 
 	if a and b; 
 	if odpc=1 and odcc=1 then oddth=1; 
 	if oddth=. then nonoddth=1;
-	run;
+run;
+
 title 'fatal od';
 proc freq data=dth; 
 	tables dod;
 	tables oddth*nonoddth odpc*opioid_odcc odpc*cocaine_odcc odpc*meth_odcc / missing;
 	format dod year4.; 
 	where '01jan2012'd<=dod<='31dec2023'd; 
-	run;
+run;
 
 ** all the outcomes that are not self-reported; 
 /*data medoddx;*/
@@ -795,9 +971,12 @@ data sample_fatal2;
 	by id; 
 	if a and b; 
 	do year=year(startdate) to year(stopdt); 
-		if year(startdate)=year(stopdt) then py=(stopdt-startdate)/365.25; 
-		else if year=year(startdate) then py=(mdy(12,31,year)-startdate)/365.25; *person time contribution is from start date until end of the year; 
-		else if year=year(stopdt) then py=(stopdt-mdy(1,1,year))/365.25; *person time contribution is from start of year until stop date; 
+		if year(startdate)=year(stopdt) then 
+            py=(stopdt-startdate)/365.25; 
+		else if year=year(startdate) then 
+            py=(mdy(12,31,year)-startdate)/365.25; *person time contribution is from start date until end of the year; 
+		else if year=year(stopdt) then 
+            py=(stopdt-mdy(1,1,year))/365.25; *person time contribution is from start of year until stop date; 
 		else py=1; *otherwise contribute a full year of person time; 
 		age=year-birthyear; 
 		if . < age<40 then agegroup = 0;
@@ -810,7 +989,11 @@ data sample_fatal2;
 		if 10<=yrsincare then incaregroup = 2; 
 		output;
 	end;
-	run;
+run;
+
+* @JC@ ;
+* Determine whether or not a patient who had a fatal overdose had an HIV primary care appt ;
+* in the same year as their death;
 proc sql; 
 	create table tmp as
 	select a.id, a.year, max(b.incare) as incare
@@ -818,20 +1001,34 @@ proc sql;
 	left join (select id, 
 					  year(encounterdate) as year, 
 					  1 as incare 
-		from data.visits_&versiondt where (encountertype in ("Initial","HIV primary care") and apptstatus="Arrived")) b
+               from data.visits_&versiondt 
+               where (encountertype in ("Initial","HIV primary care") and apptstatus="Arrived")) b
 	on a.id=b.id and a.year=b.year
 	group by a.id, a.year; 
-	quit; 
-data sample_fatal2; merge sample_fatal2 tmp; by id year; if incare=. then incare=0; run;
+quit; 
+
+data sample_fatal2; 
+    merge sample_fatal2 tmp; 
+    by id year; 
+    if incare=. then incare=0; 
+run;
+
 /*proc freq data=sample_fatal2; tables incare; run;*/
+* @JC@ ;
+* Measure total number of individuals and person-years of follow-up among people with fatal overdose;;
+* Calculate by year of death and other covariates;
 proc means data=sample_fatal2 sum nway noprint;
 	var py;
 	class year birthmale black agegroup idu incare incaregroup;
 	output out=fatalpy (drop=_type_) sum=py; 
-	run;
+run;
+
 ** get numerator for rates; 
+* @JC@ ;
+* For individuals with an overdose death during the study period, determine year of death, age of death (grouped), and years in care (grouped);
 data dth2;
-	merge dth (in=a keep=id oddth nonoddth) data.flat_&versiondt. (in=b); 
+	merge dth (in=a keep=id oddth nonoddth) 
+          data.flat_&versiondt. (in=b); 
 	by id; 
 	if a and b; 
 	year=year(dod); 
@@ -844,49 +1041,129 @@ data dth2;
 	if 0<=yrsincare<5 then incaregroup = 0; 
 	if 5<=yrsincare<10 then incaregroup = 1; 
 	if 10<=yrsincare then incaregroup = 2; 
-	run;
-data dth2; merge dth2 (in=a) tmp; by id year; if a; if incare=. then incare=0; run;
-/*proc freq data=dth2; tables incare; run;*/
+run;
+
+* @JC@ ;
+* Add covariate for whether or not patients who died had an HIV primary care appt in the same year as death;
+data dth2; 
+    merge dth2 (in=a) 
+          tmp; 
+    by id year; 
+    if a; 
+    if incare=. then incare=0; 
+run;
+
+* @JC@ ;
+* Determine number of overdose deaths and non overdose deaths;
+* Calculate by year of death and other covariates;
 proc means data=dth2 sum nway noprint;
 	var oddth nonoddth;
 	class year birthmale black agegroup idu incare incaregroup;
 	output out=fatalevent (drop=_type_ _freq_) sum=deaths nonoddth; 
-	run;
+run;
+
+* @JC@ ;
+* Now put together number of fatal events (both types) and person-years of follow-up by covariates of interest;
+* Also calculate log person-years of f/u per combination of covariates;
 data fatalrates;
 	merge fatalpy (in=a) fatalevent (in=b); 
 	by year birthmale black agegroup idu incare incaregroup;  
 	if a and b; 
 	lnpy=log(py); 
-	run;
+run;
+
+* @JC@ ;
+* ------------------------------------------------------------------------------------------ ;
+* Define macro to calculate rates of an outcome, grouped by 1 covariate;
+*   - arguments ;
+*     - order: Order of the results in dataset built by repeated calls to macro.
+*     - var: covariate to group by;
+*     - data: data being aggregated;
+*     - outcome: outcome to sum up by &var (in addition to person-years); 
+* ------------------------------------------------------------------------------------------ ;
 %macro ratesby(order,var,data,outcome); 
+* @JC@ ;
+* sum the number of person-years and the outcome of interest by the grouping variable;
 proc means data=&data. n sum nway noprint;
 	var py &outcome.;
 	class &var.; 
 	output out=&data._&var. sum=py &outcome.; 
-	run;
-data &data._&var. (drop=_type_ _freq_ rename=(&var.=value)); length label $ 20; order=&order.; label="&var."; set &data._&var.; rate=&outcome./py*1000; run;
-/*proc print data=&data._&var. noobs; run;*/
+run;
+
+* @JC@ ;
+* Calculate the rate of the outcome per 1,000 person-years (still grouped by &var.);
+data &data._&var. (drop=_type_ _freq_ rename=(&var.=value)); 
+    length label $ 20; 
+    order=&order.; label="&var."; 
+    set &data._&var.; 
+    rate=&outcome./py*1000; 
+run;
+
+* @JC@ ;
+* Build a dataset where rates are calculated for different grouping categories;
+* Delete calculated dataset;
 proc append base=&data._rates data=&data._&var.; run;
 proc datasets nolist; delete &data._&var.; quit;
 %mend ratesby; 
+
 *overall rate of fatal OD; 
 title 'fatal overdoses 2012-2023';
-proc means data=fatalrates sum noprint; var py deaths; output out=fatalrates_total sum=py deaths; run;
-data fatalrates_rates (drop=_type_ _freq_); length label $ 20; order=0; label="total"; value=0; set fatalrates_total; rate=deaths/py*1000; run;
+proc means data=fatalrates sum noprint; 
+    var py deaths; 
+    output out=fatalrates_total sum=py deaths; 
+run;
+
+data fatalrates_rates (drop=_type_ _freq_); 
+    length label $ 20; order=0; 
+    label="total"; value=0; 
+    set fatalrates_total; 
+    rate=deaths/py*1000; 
+run;
+
 title 'fatal overdoses 2019-2023'; 
-proc means data=fatalrates n sum noprint; where 2019<=year<=2023; var py deaths; output out=fatalrates_19_23 sum=py deaths; run;
-data fatalrates_19_23 (drop=_type_ _freq_); set fatalrates_19_23; rate=deaths/py*1000; run;
+proc means data=fatalrates n sum noprint; 
+    where 2019<=year<=2023; 
+    var py deaths; 
+    output out=fatalrates_19_23 sum=py deaths; 
+run;
+
+data fatalrates_19_23 (drop=_type_ _freq_); 
+    set fatalrates_19_23; 
+    rate=deaths/py*1000; 
+run;
 proc print data=fatalrates_19_23 noobs; run;
+
 *overall rate of other deaths; 
 title 'other deaths 2012-2023';
-proc means data=fatalrates n sum noprint; var py nonoddth; output out=otherdthrates_total sum=py nonoddth; run;
-data otherdthrates_total (drop=_type_ _freq_); set otherdthrates_total; rate=nonoddth/py*100000; run;
+proc means data=fatalrates n sum noprint; 
+    var py nonoddth; 
+    output out=otherdthrates_total sum=py nonoddth; 
+run;
+
+data otherdthrates_total (drop=_type_ _freq_); 
+    set otherdthrates_total; 
+    rate=nonoddth/py*100000; 
+run;
+
 proc print data=otherdthrates_total noobs; run;
+
 title 'other deaths 2019-2023';
-proc means data=fatalrates n sum noprint; where 2019<=year<=2023; var py nonoddth; output out=otherdthrates_total sum=py nonoddth; run;
-data otherdthrates_total (drop=_type_ _freq_); set otherdthrates_total; rate=nonoddth/py*100000; run;
+proc means data=fatalrates n sum noprint; 
+    where 2019<=year<=2023; 
+    var py nonoddth; 
+    output out=otherdthrates_total sum=py nonoddth; 
+run;
+
+data otherdthrates_total (drop=_type_ _freq_); 
+    set otherdthrates_total; 
+    rate=nonoddth/py*100000; 
+run;
 proc print data=otherdthrates_total noobs; run;
 title 'fatal overdoses stratified'; 
+
+* @JC@ ;
+* Calculate rates of fatalities, one covariate at a time;
+*  - Rates of fatalities (overdose and non-overdose) are assembled into one long dataset;
 %ratesby(1,year,fatalrates,deaths); 
 %ratesby(2,birthmale,fatalrates,deaths); 
 %ratesby(3,black,fatalrates,deaths); 
@@ -896,11 +1173,11 @@ title 'fatal overdoses stratified';
 %ratesby(7,incaregroup,fatalrates,deaths); 
 
 
-
 ** get denominator for rates - NON-FATAL OD; 
 ** add in time-updated variable values for each year that people are under follow-up; 
 data sample_nonfatal2;
-	merge sample_nonfatal (in=a) data.flat_&versiondt. (in=b); 
+	merge sample_nonfatal (in=a) 
+          data.flat_&versiondt. (in=b); 
 	by id; 
 	if a and b; 
 	do year=year(startdate) to year(stopdt); 
@@ -919,7 +1196,10 @@ data sample_nonfatal2;
 		if 10<=yrsincare then incaregroup = 2; 
 		output;
 	end;
-	run;
+run;
+
+* @JC@ ;
+* Find each year that a patient had an HIV appointment;
 proc sql; 
 	create table tmpincare as
 	select a.id, a.year, max(b.incare) as incare
@@ -930,29 +1210,49 @@ proc sql;
 		from data.visits_&versiondt where (encountertype in ("Initial","HIV primary care") and apptstatus="Arrived")) b
 	on a.id=b.id and a.year=b.year
 	group by a.id, a.year; 
-	quit; 
-data sample_nonfatal2; merge sample_nonfatal2 tmpincare; by id year; if incare=. then incare=0; run;
-/*proc freq data=sample_fatal2; tables incare; run;*/
+quit; 
+
+* @JC@ ;
+* Fill in years that did not have an HIV care with a 0;
+data sample_nonfatal2; 
+    merge sample_nonfatal2 tmpincare; 
+    by id year; 
+    if incare=. then incare=0; 
+run;
+
+* @JC@ ;
+* Determine number of person-years by combination of covariates;
 proc means data=sample_nonfatal2 sum nway noprint;
 	var py;
 	class year birthmale black agegroup idu incare incaregroup;
 	output out=nonfatalpy (drop=_type_) sum=py; 
-	run;
+run;
+
 ** get numerator for rates; 
+* @JC@ ;
+* find all substance abuse diagnoses (whether diagnosed as part of hospital admission or otherwise);
 data dx; 
 	set outdx_tox (in=a keep=id diagnosisdate od opioid cocaine rename=(diagnosisdate=dxdate od=outdx))
 	    hosp_tox (in=b keep=id admitdate od opioid cocaine rename=(admitdate=dxdate od=hospdx)); 
 	by id dxdate;
 	year=year(dxdate); 
+    * @KL@ I don't think this line is needed since this variable is recreated later;
 	if outdx=1 or hospdx=1 then dxany=1; 
-	run;
+run;
+
+* @JC@ ;
+* For any patient-year with a diagnosis, tally number of substance use diagnoses;
 proc sql;
 	create table dx2 as 
 	select id, year, sum(outdx) as outdx, sum(hospdx) as hospdx, sum(opioid) as opioid, sum(cocaine) as cocaine
 	from dx
 	group by id, year
 	order by id, year; 
-	quit;
+quit;
+
+* @JC@ ;
+* Now determine age group, and group number of years in care for these diagnoses;
+* Also count number of any diagnoses;
 data dx3;
 	merge dx2 (in=a) data.flat_&versiondt. (in=b); 
 	by id; 
@@ -967,19 +1267,35 @@ data dx3;
 	if 5<=yrsincare<10 then incaregroup = 1; 
 	if 10<=yrsincare then incaregroup = 2; 
 	dxany=sum(outdx,hospdx); 
-	run;
-data dx3; merge dx3 (in=a) tmpincare; by id year; if a; if incare=. then incare=0; run;
+run;
+
+* @JC@ ;
+* Check which of the years were in care;
+data dx3; 
+    merge dx3 (in=a) tmpincare; 
+    by id year; 
+    if a; 
+    if incare=. 
+    then incare=0; 
+run;
+
+* @JC@ ;
+* Among individuals without a fatality, count the number of substance use diagnoses by year and other covariates;
 proc means data=dx3 sum nway noprint;
 	var outdx hospdx dxany opioid cocaine;
 	class year birthmale black agegroup idu incare incaregroup;
 	output out=nonfatalevent (drop=_type_ _freq_) sum=outdx hospdx dxany opioid cocaine; 
-	run;
+run;
+
+* @JC@ ;
+* Join together person-years and number of substance use diagnoses;
+* These are counted by year and other covariates;
 data nonfatalrates (where=(year>=2016));
 	merge nonfatalpy (in=a) nonfatalevent (in=b); 
 	by year birthmale black agegroup idu incare incaregroup;  
 	lnpy=log(py); 
 	if dxany=1 and cocaine=. and opioid=. then noncocopi=1; else noncocopi=0; 
-	run;
+run;
 
 title 'nonfatal diagnosed ODs 2012-2023'; 
 proc means data=nonfatalevent sum; var outdx hospdx dxany; run;
@@ -994,6 +1310,11 @@ title 'nonfatal diagnosed ODs 2019-2023';
 proc means data=nonfatalrates n sum noprint; where 2019<=year<=2023; var py dxany; output out=nonfatalrates_19_23 sum=py dxany; run;
 data nonfatalrates_19_23 (drop=_type_ _freq_); set nonfatalrates_19_23; rate=dxany/py*100000; run;
 proc print data=nonfatalrates_19_23 noobs; run;
+
+* @JC@ ;
+* Calculate rates of substance use diagnoses by on covariate at a time;
+* @KL@ I think this first line was copied over from above and shouldn't be here;
+%ratesby(1,year,fatalrates,deaths); 
 %ratesby(1,year,nonfatalrates,dxany); 
 %ratesby(2,birthmale,nonfatalrates,dxany); 
 %ratesby(3,black,nonfatalrates,dxany); 
@@ -1008,6 +1329,13 @@ proc print data=nonfatalrates_19_23 noobs; run;
 * descriptive statistics - PROs - table 1; 
 * ------------------------------------------------------------------------------------------ ;
 
+* @JC@ ;
+* ------------------------------------------------------------------------------------------ ;
+* Define macro to calculate summary statistics for each of the covariates of interest;
+*  Statistics are weighted by column w;
+*   - arguments ;
+*     - stat: statistic to calculate (mean, first quartile, etc);
+* ------------------------------------------------------------------------------------------ ;
 %macro table1tmp (stat); 
 proc means data=tmp n nmiss sum mean median q1 q3; 
 	var age birthmale black white hisp msm idu aids0 cd4 detvl timesincestarty publicins private 
@@ -1021,18 +1349,40 @@ proc means data=tmp n nmiss sum mean median q1 q3;
 		hazalc coc opi evermoud everbuprenorphine evermethadone buprenorphine methadone naltrexone naloxone
 		schizdx bipolardx everdepr recentdepr antidepmed antipsych moodstab benzo opioid_presc everopioid everantipsych; 
 	weight w;
-	run;
-proc transpose data=table1 (drop=_type_ _freq_) out=table1&stat. (rename=(col1=&stat.)); run;
-data table1&stat.; set table1&stat.; row=_n_; run;
+run;
+
+proc transpose data=table1 (drop=_type_ _freq_) 
+    out=table1&stat. (rename=(col1=&stat.));
+run;
+
+data table1&stat.; 
+    set table1&stat.; 
+    row=_n_; 
+run;
 %mend table1tmp; 
+
+* @JC@ ;
+* ------------------------------------------------------------------------------------------ ;
+* Define macro to assemble a table one;
+*   - arguments ;
+*     - data: dataset to build table 1 from;
+*     - weight: name of column to weight by;
+* ------------------------------------------------------------------------------------------ ;
 %macro table1(data,weight);
-data tmp; set &data.; one=1; w=&weight.; run;
+data tmp; 
+    set &data.; 
+    one=1; 
+    w=&weight.; 
+run;
+
+* calculate summary statistics;
 %table1tmp(p50);  
 %table1tmp(q1);  
 %table1tmp(q3);  
 %table1tmp(mean);  
 %table1tmp(sum);  
 %table1tmp(nmiss); 
+
 data table1_&data. (keep=row _name_ col&data.); 
 	merge table1p50 table1q1 table1q3 table1mean table1sum table1nmiss;
 	by row; 
@@ -1047,32 +1397,40 @@ data table1_&data. (keep=row _name_ col&data.);
 	if _name_ in ("cd4","detvl","private","fpl","adi_state","hazalc","coc","opi") then do;
 		_name_="missing"; col&data.=strip(put(nmiss,best5.)); row=row+0.5; output;
 	end;
-	run;
+run;
+
+* @JC@ ;
+* delete datasets used to construct table 1;
 proc datasets nolist; delete table1p50 table1q1 table1q3 table1mean table1sum table1nmiss; quit;
 %mend table1; 
+
+* @JC@ ;
+* calculate unweighted table 1 statistics;
 %table1 (popn_pro,one); 
 %table1 (odquestion,one); 
+
 data odquestion; set odquestion; if od=. then od=0; run;
 data ods; set odquestion; where od>0; run;
 %table1 (ods,one); 
+
 title 'PROs per person'; 
 proc freq data=odquestion noprint;
 	tables id / out=tmp; 
-	run;
+run;
 proc means data=tmp n median q1 q3 min max;
 	var count; 
-	run;
+run;
 title 'overdoses'; 
 proc freq data=odquestion; 
 	tables od odnum / missing; 
-	run;
+run;
 proc means data=odquestion n sum mean; 
 	var od odnum; 
-	run;
+run;
 proc means data=odquestion median q1 q3; 
 	var odnum; 
 	where od>0; 
-	run;
+run;
 
 * weight PRO data to look like sample;
 data stacked; 
@@ -1080,9 +1438,11 @@ data stacked;
 	if a then sample=0; 
 	if b then sample=1; 
 	moud=max(buprenorphine,methadone);
-	run;
-/*proc sort data=stacked out=check nodupkey; by sample id indexprodt; run;*/
+run;
 
+
+* @JC@ ;
+* Fill in missing values of covariates;
 %let imputations=40; 
 proc mi data=stacked nimpute=&imputations. out=imputed (rename=(_imputation_=k)) seed=9120 noprint;
 	class birthmale black msm idu detvl publicins private fplle300 unstabhouse auddx cuddx ouddx hazalc coc opi 
@@ -1094,7 +1454,8 @@ proc mi data=stacked nimpute=&imputations. out=imputed (rename=(_imputation_=k))
 		schizdx bipolardx everdepr recentdepr antidepmed antipsych moodstab benzo opioid_presc everopioid; 
 	fcs discrim (birthmale black msm idu detvl publicins private fplle300 unstabhouse auddx cuddx ouddx hazalc coc opi 
 		evermoud buprenorphine methadone naloxone schizdx bipolardx everdepr recentdepr antidepmed antipsych moodstab benzo opioid_presc everopioid / classeffects=include); 
-	run;
+run;
+
 *** Inverse odds of sampling weights to make the PROs look like the study sample; 
 proc sort data=imputed; by k sample id indexprodt; run;
 proc logistic data=imputed desc noprint;
@@ -1104,12 +1465,14 @@ proc logistic data=imputed desc noprint;
 		schizdx bipolardx everdepr recentdepr antidepmed antipsych moodstab benzo opioid_presc everopioid; 
 	output out=pden (keep=k sample id indexprodt pden) p=pden; 
 	by k;
-	run;
+run;
+
 proc logistic data=imputed desc noprint;
 	model sample=; 
 	output out=pnum (keep=k sample id indexprodt pnum) p=pnum; 
 	by k;
-	run;
+run;
+
 data imputed2;
 	merge imputed pden pnum;
 	by k sample id indexprodt; 
@@ -1136,14 +1499,16 @@ data imputed2;
 	if 5<=yrsincare<10 then incaregroup = 1; 
 	if 10<=yrsincare then incaregroup = 2; 
 	adi_us10=adi_us/10; 
-	run;
+run;
 /*proc means data=imputed2 n nmiss min max mean; var iow; run;*/
 
+* @JC@ ;
+* calculate table 1, using inverse odds of sampling weights;
 %table1 (imputed2,iow); 
 data table1 (drop=row); 
 	merge table1_popn_pro table1_imputed2 table1_odquestion table1_ods; 
 	by row; 
-	run;
+run;
 
 proc export data=table1 outfile="S:\JHU_HIVcohorts\Analyses_Lesko\overdose description\table1.xlsx" dbms=xlsx replace; run;
 
@@ -1152,14 +1517,29 @@ title 'nonfatal self-reported overdoses';
 proc means data=imputed2 sum; var py odnum; output out=imputed2_total sum=py odnum; run;
 data imputed2_rates (drop=_type_ _freq_); length label $ 20; order=0; label="total"; value=0; set imputed2_total; rate=odnum/py*1000; run;
 
+* @JC@ ;
+* ------------------------------------------------------------------------------------------ ;
+* Define macro to calculated inverse-odds weighted rate of overdoses among non-fatal overdoses;
+*   calculated by different grouping variables, which are stacked together;
+*   - arguments ;
+*     - order: order for the appended dataset;
+*     - var: covariate to group by;
+*     - outcome: variable to sum along with person-years;
+* ------------------------------------------------------------------------------------------ ;
 %macro ratesbyweighted(order,var,outcome); 
 proc means data=imputed2 n sum nway noprint;
 	var py &outcome.;
 	class &var.; 
 	weight iow;
 	output out=imputed2_&var. sum=py &outcome.; 
-	run;
-data imputed2_&var. (drop=_type_ _freq_ rename=(&var.=value)); length label $ 20; order=&order.; label="&var."; set imputed2_&var.; rate=&outcome./py*1000; run;
+run;
+
+data imputed2_&var. (drop=_type_ _freq_ rename=(&var.=value)); 
+    length label $ 20; order=&order.; label="&var."; 
+    set imputed2_&var.; 
+    rate=&outcome./py*1000; 
+run;
+
 proc append base=imputed2_rates data=imputed2_&var.; run;
 proc datasets nolist; delete imputed2_&var.; quit; 
 %mend ratesbyweighted; 
@@ -1176,7 +1556,7 @@ data table2;
 		nonfatalrates_rates (rename=(py=nonfatalpy rate=nonfatalrate))
 		imputed2_rates (drop=py odnum rename=(rate=prorate)); 
 	by order value;
-	run; 
+run; 
 proc export data=table2 outfile="S:\JHU_HIVcohorts\Analyses_Lesko\overdose description\table2.xlsx" dbms=xlsx replace; run;
 
 
@@ -1189,10 +1569,13 @@ proc genmod data=imputed2 desc;
 	by k; 
 	weight iow; 
 	ods output GEEEmpPEst=ests; 
-	run;
-data ests; set ests; 
+run;
+
+data ests; 
+    set ests; 
 	where parm="agegroup";
-	run;
+run;
+
 proc means data=ests noprint nway; var estimate; class level1; output out=point mean=point; run;
 proc means data=ests noprint nway; var stderr; class level1; output out=u mean=u; run;
 proc sort data=ests; by level1; run;
@@ -1285,12 +1668,37 @@ proc genmod data=imputed2 desc;
 	weight iow; 
 	ods output GEEEmpPEst=ests; 
 	run;
-data ests; set ests; if parm="agegroup" then parm="agegroup-"||strip(level1); run;
-data parmlist; set ests; where k=1; keep parm row; row=_n_; run;
-proc means data=ests noprint nway; class parm; var estimate; output out=point mean=point; run;
-proc means data=ests noprint nway; class parm; var stderr; output out=u mean=u; run;
-proc sort data=ests; by parm; run;
-data ests; merge ests point; by parm; bk=(estimate-point)**2; run;
+data ests; 
+    set ests; 
+    if parm="agegroup" then parm="agegroup-"||strip(level1); 
+run;
+data parmlist; 
+    set ests; 
+    where k=1; 
+    keep parm row; 
+    row=_n_; 
+run;
+
+* @KL@ is this averaging over the logistic regressions fit to each imputed dataset?;
+proc means data=ests noprint nway; 
+    class parm; 
+    var estimate; 
+    output out=point mean=point; 
+run;
+proc means data=ests noprint nway; 
+    class parm; 
+    var stderr; 
+    output out=u mean=u; 
+run;
+
+proc sort data=ests; 
+    by parm; 
+run;
+data ests; 
+    merge ests point; 
+    by parm; bk=(estimate-point)**2; 
+run;
+
 proc means data=ests noprint nway; class parm; var bk; output out=bk sum=bk; run;
 proc sort data=parmlist; by parm; run;
 data print (keep=row parm point lcl ucl print); 
